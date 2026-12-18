@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "dsh-hotkey-screenshot",
+    "description": "快捷键截图插件：用全局快捷键（默认 Ctrl+Shift+S，可在 DSH 设置 → 截图 中录制新组合）或 screenshot_capture 工具唤起截图。可框选窗口或区域，画矩形、椭圆、箭头、文字、马赛克，撤销/重做、另存为 PNG；确认后截图自动写入剪贴板并保存 PNG。需要 Windows、Python 3.10+ 与 Pillow。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

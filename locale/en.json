@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "dsh-hotkey-screenshot",
+    "description": "Hotkey screenshot plugin for Windows: capture with the global hotkey (Ctrl+Shift+S by default; record a new combination in DSH Settings → Screenshot) or the screenshot_capture tool. Select a window or region, draw rectangles, ellipses, arrows, text or mosaics, undo/redo, save as PNG. Pressing OK copies the annotated image to the clipboard and saves a PNG. Requires Windows, Python 3.10+ and Pillow.",
+    "detail": "docs/DETAIL.md"
+  }
+}

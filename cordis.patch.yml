@@ -1,0 +1,7 @@
+- insert:
+    - id: dsh-hotkey-screenshot
+      name: 'dsh-hotkey-screenshot'
+      config:
+        hotkey: Ctrl+Shift+S
+        pythonPath: ''
+        saveDir: ''

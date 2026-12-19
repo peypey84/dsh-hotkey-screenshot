@@ -35,7 +35,7 @@ window.fetch = function (path, options) {
   options = options || {};
   window.__dsh_requests.push({ path: path, method: options.method || 'GET', body: options.body || null });
   var json = function (status, body) { return Promise.resolve({ status: status, ok: status >= 200 && status < 300, json: function () { return Promise.resolve(body); } }); };
-  if (path === '/dsh-hotkey-screenshot/status') return json(200, { ok: true, running: window.__dsh_state.running, hotkey: window.__dsh_state.daemonHotkey, configuredHotkey: window.__dsh_state.value.hotkey.get(), version: '1.4.0', suspended: window.__dsh_state.suspended });
+  if (path === '/dsh-hotkey-screenshot/status') return json(200, { ok: true, running: window.__dsh_state.running, hotkey: window.__dsh_state.daemonHotkey, configuredHotkey: window.__dsh_state.value.hotkey.get(), version: '1.4.1', suspended: window.__dsh_state.suspended });
   if (path === '/dsh-hotkey-screenshot/hotkey/suspend') {
     var b = JSON.parse(options.body || '{}');
     if (window.__dsh_state.suspendShouldFail) return json(500, { ok: false, error: 'boom' });

@@ -44,10 +44,10 @@
 
 ### 安装步骤
 
-在 DSH 的插件管理器中安装 `dsh-hotkey-screenshot@1.4.0`。也可以在已配置好 DSH 命令行环境的终端执行：
+在 DSH 的插件管理器中安装 `dsh-hotkey-screenshot@1.4.1`。也可以在已配置好 DSH 命令行环境的终端执行：
 
 ```sh
-dsh plugin add dsh-hotkey-screenshot@1.4.0
+dsh plugin add dsh-hotkey-screenshot@1.4.1
 ```
 
 按 DSH 提示启用插件并刷新界面后，打开 **设置 → 截图** 应能看到运行状态。插件会随包提供 Python 截图后端，但不会替你安装 Python 或 Pillow。首次启动可能需要几秒；随后按 `Ctrl+Shift+S` 或你在设置里录制的新热键即可截图。

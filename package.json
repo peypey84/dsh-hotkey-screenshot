@@ -1,6 +1,6 @@
 {
   "name": "dsh-hotkey-screenshot",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "快捷键截图插件：全局快捷键唤起、窗口或区域框选、标注、撤销/重做并保存 PNG，可在 DSH 设置页录制新组合键。",
   "license": "MIT",
   "publishConfig": {
@@ -29,7 +29,7 @@
     "test:gui": "python scripts/test_double_click_confirm.py",
     "smoke:ui": "node scripts/ui-smoke.mjs"
   },
-  "dependencies": {
+  "peerDependencies": {
     "@deepseek-ai/schemastery": "^3.20.0"
   },
   "os": [

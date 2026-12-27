@@ -141,4 +141,18 @@ a.on_release(Ev(202, 201))
 check(a.sel == (100, 100, 340, 300), "选区内 2px 手抖保留原选区")
 a.destroy()
 
+# 9. 拖拽期轻量预览：亮色选区、矢量框与释放后清理 --------------------------
+a = make_app()
+a.on_press(Ev(100, 100))
+a.on_drag(Ev(300, 250))
+check(a._drag_active is True, "拖拽期间启用轻量预览")
+check(a.root.tk.call(a._drag_photo, "get", 200, 180) == (30, 60, 90), "拖拽框内保持原亮度")
+check(a.root.tk.call(a._drag_photo, "get", 20, 20) != (30, 60, 90), "拖拽框外保持暗化")
+check(a.canvas.coords(a._drag_overlay_items[0]) == [100.0, 100.0, 300.0, 250.0], "矢量框坐标跟随鼠标")
+a.on_release(Ev(300, 250))
+check(a._drag_active is False and a.canvas.itemcget(a._drag_overlay_items[0], "state") == "hidden",
+      "释放后隐藏矢量预览")
+check(a.sel == (100, 100, 300, 250), "释放后选区正确")
+a.destroy()
+
 print("ALL PASSED (%d checks)" % checks)

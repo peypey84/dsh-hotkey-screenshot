@@ -44,7 +44,7 @@ IPC_HOST = "127.0.0.1"
 IPC_PORT = 18765
 DEFAULT_SAVE_DIR = Path(os.environ.get("DSH_SHOT_SAVE_DIR", str(Path.home() / "Pictures" / "DSH截图")))
 DEFAULT_HOTKEY = "Ctrl+Shift+S"
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.4.3"
 HOTKEY_MOD_ORDER = ("Ctrl", "Alt", "Shift", "Win")
 HOTKEY_MOD_VK = {"Ctrl": 0x11, "Alt": 0x12, "Shift": 0x10, "Win": 0x5B}
 HOTKEY_MAIN_VK: dict[str, int] = {chr(c): c for c in range(ord("A"), ord("Z") + 1)}
@@ -378,6 +378,8 @@ def default_font(size: int) -> ImageFont.FreeTypeFont:
 
 def apply_annotations(base: Image.Image, anns: list[dict[str, Any]]) -> Image.Image:
     """把标注画到图片副本上（base 为屏幕坐标原图）。"""
+    if not anns:
+        return base
     out = base.copy()
     draw = ImageDraw.Draw(out)
     for ann in anns:
@@ -668,6 +670,17 @@ class ShotApp:
         # 在已有选区内按下时的状态：单击不清选区，留给双击确认；拖动超过阈值才重新框选。
         self._press_inside_sel = False
         self._press_old_sel: Optional[tuple[int, int, int, int]] = None
+        # 拖拽期轻量预览缓存：Motion 只做 Tk 局部图像拷贝 + Canvas 矢量框，
+        # 不再每帧重建全屏 PhotoImage（4480x1440 约 20ms/帧会导致事件积压）。
+        self._drag_active = False
+        self._drag_cache_ready = False
+        self._drag_photo: Optional[ImageTk.PhotoImage] = None
+        self._drag_clean_photo: Optional[ImageTk.PhotoImage] = None
+        self._drag_bright_photo: Optional[ImageTk.PhotoImage] = None
+        self._drag_prev_box: Optional[tuple[int, int, int, int]] = None
+        self._drag_overlay_items: list[int] = []
+        self._flush_job: Optional[str] = None
+        self._drag_cache_sig: Any = None
 
         self.canvas = tk.Canvas(self.root, width=self.vw, height=self.vh, highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
@@ -687,6 +700,7 @@ class ShotApp:
         self._build_toolbar()
         self._rebuild_shade_cache()
         self.render()
+        self._build_drag_cache()
 
     # -- shading cache -----------------------------------------------------
     # 遮罩前先算好"整屏暗化底图"并缓存。原实现每帧对全屏做 alpha_composite
@@ -909,7 +923,10 @@ class ShotApp:
             # 从旧选区内部按下并真正拖动 → 放弃旧选区，开始新的框选
             self.sel = None
             self._hide_action_bar()
-        self.render(throttle=True)
+        if self.mode == "select":
+            self._update_drag_preview(self.norm_box(self.drag_start, (x, y)))
+        else:
+            self.render(throttle=True)
 
     def on_release(self, event) -> None:
         if self.drag_start is None:
@@ -1005,18 +1022,120 @@ class ShotApp:
         self.render()
 
     # -- rendering --------------------------------------------------------
+    def _clamp_box(self, box: tuple[int, int, int, int], pad: int = 0) -> tuple[int, int, int, int]:
+        """把框裁到原图范围内，供 Tk photo copy -from/-to 使用。"""
+        w, h = self.base.width, self.base.height
+        x0 = max(0, min(w, box[0] - pad))
+        y0 = max(0, min(h, box[1] - pad))
+        x1 = max(0, min(w, box[2] + pad))
+        y1 = max(0, min(h, box[3] + pad))
+        return x0, y0, x1, y1
+
+    def _static_sig(self) -> Any:
+        """静态底图内容签名：选区、悬停高亮或标注变化时必须重建缓存。"""
+        return self.sel, self.hover_sel, repr(self.anns)
+
+    def _build_drag_cache(self) -> None:
+        """构建静态暗色/亮色 Tk 图像与矢量框（蒙层打开时预热一次）。"""
+        job = getattr(self, "_flush_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+            self._flush_job = None
+        self._render_pending = False
+
+        static = self._dark_base.copy()
+        if self.sel:
+            x0, y0, x1, y1 = self.sel
+            static.paste(self.base.crop((x0, y0, x1, y1)), (x0, y0))
+        static = apply_annotations(static, self.anns)
+        bright = apply_annotations(self.base, self.anns)
+        self._drag_clean_photo = ImageTk.PhotoImage(static)
+        self._drag_bright_photo = ImageTk.PhotoImage(bright)
+        self._drag_photo = ImageTk.PhotoImage(static)
+        self._drag_prev_box = None
+        self._drag_cache_ready = True
+        self._drag_cache_sig = self._static_sig()
+
+        if not self._drag_overlay_items:
+            self._drag_overlay_items = [
+                self.canvas.create_rectangle(0, 0, 0, 0, outline="#1677ff", width=2, state="hidden"),
+                *(self.canvas.create_rectangle(0, 0, 0, 0, fill="#fff", outline="#1677ff",
+                                               width=2, state="hidden") for _ in range(4)),
+                self.canvas.create_text(0, 0, text="", anchor="nw", fill="#fff", state="hidden"),
+            ]
+
+    def _prepare_drag_preview(self) -> None:
+        """开始拖拽：恢复干净底图并接管画布，无需重建全屏 PhotoImage。"""
+        if self._flush_job is not None:
+            try:
+                self.root.after_cancel(self._flush_job)
+            except Exception:
+                pass
+            self._flush_job = None
+        self._render_pending = False
+        if not self._drag_cache_ready or self._drag_cache_sig != self._static_sig():
+            self._build_drag_cache()
+        self.root.tk.call(self._drag_photo, "copy", self._drag_clean_photo)
+        self._drag_prev_box = None
+        self._drag_active = True
+        self.canvas.itemconfig(self._img_item, image=self._drag_photo)
+
+    def _update_drag_preview(self, box: tuple[int, int, int, int]) -> None:
+        """每帧只恢复上一框区域并贴回当前框区域，随后移动矢量框和尺寸文字。"""
+        if not self._drag_active:
+            self._prepare_drag_preview()
+        tk = self.root.tk
+        # 恢复上一帧的高亮区域（含框线/手柄外扩 6px），避免残影。
+        if self._drag_prev_box is not None:
+            px0, py0, px1, py1 = self._clamp_box(self._drag_prev_box, pad=6)
+            if px1 > px0 and py1 > py0:
+                tk.call(self._drag_photo, "copy", self._drag_clean_photo,
+                        "-from", px0, py0, px1, py1, "-to", px0, py0)
+        x0, y0, x1, y1 = box
+        cx0, cy0, cx1, cy1 = self._clamp_box(box)
+        if cx1 > cx0 and cy1 > cy0:
+            tk.call(self._drag_photo, "copy", self._drag_bright_photo,
+                    "-from", cx0, cy0, cx1, cy1, "-to", cx0, cy0)
+        self._drag_prev_box = box
+        self.canvas.itemconfig(self._img_item, image=self._drag_photo)
+
+        rect, *handles, label = self._drag_overlay_items
+        self.canvas.coords(rect, x0, y0, x1, y1)
+        self.canvas.itemconfig(rect, state="normal")
+        for item, (hx, hy) in zip(handles, ((x0, y0), (x1, y0), (x0, y1), (x1, y1))):
+            self.canvas.coords(item, hx - 4, hy - 4, hx + 4, hy + 4)
+            self.canvas.itemconfig(item, state="normal")
+        self.canvas.coords(label, x0, max(0, y0 - 22))
+        self.canvas.itemconfig(label, text=f"{x1 - x0} × {y1 - y0}", state="normal")
+
+    def _finish_drag_preview(self) -> None:
+        """结束拖拽预览，交回完整 render() 绘制确认后的选区。"""
+        self._drag_active = False
+        self._drag_prev_box = None
+        for item in self._drag_overlay_items:
+            try:
+                self.canvas.itemconfig(item, state="hidden")
+            except Exception:
+                pass
+        # 缓存按 _static_sig() 在下次拖拽时按需重建，避免无谓的全屏图像转换。
+
     def render(self, throttle: bool = False) -> None:
+        self._finish_drag_preview()
         # Motion 事件可能每秒触发上百次，节流到 ~60fps，避免事件积压导致卡顿/假死。
         if throttle:
             now = time.perf_counter()
             if now - getattr(self, "_last_render_ts", 0.0) < 0.016:
                 if not getattr(self, "_render_pending", False):
                     self._render_pending = True
-                    self.root.after(16, self._flush_render)
+                    self._flush_job = self.root.after(16, self._flush_render)
                 return
             self._last_render_ts = now
 
         self._render_pending = False
+        self._flush_job = None
         # 用缓存的暗化底图，仅把选区/悬停区贴回原图，避免全图 alpha_composite。
         frame = self._dark_base.copy()
         sel = self.sel or (self.norm_box(self.drag_start, self.drag_cur) if self.drag_start and self.mode == "select" else None)
@@ -1077,6 +1196,9 @@ class ShotApp:
 
     def _flush_render(self) -> None:
         self._render_pending = False
+        self._flush_job = None
+        if self._drag_active:
+            return
         self._last_render_ts = time.perf_counter()
         self.render()
 

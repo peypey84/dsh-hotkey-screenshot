@@ -83,7 +83,6 @@ window.__ModuleLoader__.load({
         composerMenu: '截图选项',
         composerAutoPaste: '自动加入输入框',
         composerAutoPasteHint: '截图完成后自动粘贴到当前输入框附件位',
-        composerBusy: '截图服务启动中…',
         composerFailed: '无法唤起截图，请检查截图服务是否运行。',
         composerSaveFailed: '设置保存失败，请稍后重试。',
       },
@@ -127,7 +126,6 @@ window.__ModuleLoader__.load({
         composerMenu: 'Screenshot options',
         composerAutoPaste: 'Auto-add to composer',
         composerAutoPasteHint: 'Paste the confirmed screenshot into this composer automatically',
-        composerBusy: 'Starting capture service…',
         composerFailed: 'Could not start capture. Check that the capture service is running.',
         composerSaveFailed: 'Could not save the setting. Please try again.',
       },
@@ -626,7 +624,7 @@ window.__ModuleLoader__.load({
       '.dshc-menu{z-index:9999;min-width:232px;padding:6px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));box-shadow:0 8px 24px rgba(0,0,0,.18);color:var(--dsw-alias-label-primary);box-sizing:border-box}',
       '.dshc-menuItem{display:flex;align-items:flex-start;gap:8px;width:100%;padding:8px;border:none;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}',
       '.dshc-menuItem:hover{background:var(--dsw-alias-interactive-bg-hover)}',
-      '.dshc-check{width:16px;flex:none;color:var(--dsw-alias-brand-primary);font-size:13px;line-height:18px}',
+      '.dshc-check{width:16px;height:16px;flex:none;margin:1px 0 0;accent-color:var(--dsw-alias-brand-primary);cursor:pointer}',
       '.dshc-menuText{display:flex;flex-direction:column;gap:2px}',
       '.dshc-menuTitle{font-size:13px;font-weight:500}',
       '.dshc-menuHint{font-size:11px;color:var(--dsw-alias-label-secondary);line-height:1.4}',
@@ -797,11 +795,11 @@ window.__ModuleLoader__.load({
         ? h('div', {
           className: 'dshc-menu', role: 'menu', 'aria-label': t.composerMenu,
           style: menuPos ? { position: 'fixed', bottom: menuPos.bottom, right: menuPos.right } : undefined,
-        }, h('button', {
-          type: 'button', className: 'dshc-menuItem', role: 'menuitemcheckbox',
-          'aria-checked': enabled, onClick: onToggle,
-        },
-          h('span', { className: 'dshc-check' }, enabled ? '✓' : ''),
+        }, h('label', { className: 'dshc-menuItem' },
+          h('input', {
+            type: 'checkbox', className: 'dshc-check', checked: enabled,
+            onChange: onToggle,
+          }),
           h('span', { className: 'dshc-menuText' },
             h('span', { className: 'dshc-menuTitle' }, t.composerAutoPaste),
             h('span', { className: 'dshc-menuHint' }, t.composerAutoPasteHint))))
@@ -820,7 +818,7 @@ window.__ModuleLoader__.load({
                 fill: 'none', stroke: 'currentColor', 'stroke-width': 1.35,
                 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
               })),
-            h('span', { className: 'dshc-label' }, busy ? t.composerBusy : t.composerLabel)),
+            h('span', { className: 'dshc-label' }, t.composerLabel)),
           h('button', {
             ref: caretRef, type: 'button', className: 'dshc-caret', title: t.composerMenu,
             'aria-label': t.composerMenu, 'aria-haspopup': 'menu',

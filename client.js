@@ -754,7 +754,7 @@ window.__ModuleLoader__.load({
         api(fetch, CAPTURE_PATH, { method: 'POST' }).then(function (r) {
           if (!mounted.current) return
           setBusy(false)
-          if (!r.ok || (r.body && r.body.ok === false)) setNotice(t.composerFailed)
+          if (!r.ok || (r.body && r.body.ok === false && !r.body.cancelled)) setNotice(t.composerFailed)
           else setTimeout(function () { if (mounted.current) setNotice('') }, 2500)
         }).catch(function () {
           if (!mounted.current) return

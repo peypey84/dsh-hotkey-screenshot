@@ -44,7 +44,7 @@ IPC_HOST = "127.0.0.1"
 IPC_PORT = 18765
 DEFAULT_SAVE_DIR = Path(os.environ.get("DSH_SHOT_SAVE_DIR", str(Path.home() / "Pictures" / "DSH截图")))
 DEFAULT_HOTKEY = "Ctrl+Shift+S"
-APP_VERSION = "1.4.4"
+APP_VERSION = "1.4.5"
 HOTKEY_MOD_ORDER = ("Ctrl", "Alt", "Shift", "Win")
 HOTKEY_MOD_VK = {"Ctrl": 0x11, "Alt": 0x12, "Shift": 0x10, "Win": 0x5B}
 HOTKEY_MAIN_VK: dict[str, int] = {chr(c): c for c in range(ord("A"), ord("Z") + 1)}
@@ -1514,7 +1514,7 @@ class Daemon:
 
         def worker():
             try:
-                app = ShotApp(preload=preload, auto_paste_to_dsh=daemon.auto_paste_to_dsh)
+                app = ShotApp(preload=preload, auto_paste_to_dsh=self.auto_paste_to_dsh)
                 result = app.run()
             except Exception as exc:
                 result = {"ok": False, "error": str(exc), "trace": traceback.format_exc()}

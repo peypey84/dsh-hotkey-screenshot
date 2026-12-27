@@ -266,4 +266,25 @@ check(d.auto_paste_to_dsh is False, "守护进程自动粘贴默认关闭")
 check(d.set_auto_paste(True) is True and d.auto_paste_to_dsh is True, "守护进程可通过 IPC 开启自动粘贴")
 check(d.set_auto_paste(False) is False and d.auto_paste_to_dsh is False, "守护进程可通过 IPC 关闭自动粘贴")
 
+orig_shot_app = mod.ShotApp
+
+
+class FakeShotApp:
+    def __init__(self, preload=None, auto_paste_to_dsh=False):
+        self.preload = preload
+        self.auto_paste_to_dsh = auto_paste_to_dsh
+
+    def run(self):
+        return {"ok": True, "autoPaste": self.auto_paste_to_dsh}
+
+
+try:
+    mod.ShotApp = FakeShotApp
+    d.set_auto_paste(True)
+    triggered = d.trigger()
+    check(triggered == {"ok": True, "autoPaste": True},
+          "守护进程触发截图时把当前自动粘贴开关传给截图窗口")
+finally:
+    mod.ShotApp = orig_shot_app
+
 print("ALL PASSED (%d checks)" % checks)

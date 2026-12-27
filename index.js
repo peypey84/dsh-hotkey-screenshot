@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import net from 'node:net'
 import z from '@deepseek-ai/schemastery'
 
@@ -9,6 +9,7 @@ const SCRIPT = join(HERE, 'python', 'hotkey_screenshot.py')
 const HOST = '127.0.0.1'
 const PORT = 18765
 const DEFAULT_HOTKEY = 'Ctrl+Shift+S'
+const VERSION = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version
 
 // 设置页（configForms）可编辑的字段。volatile 字段改动时 Cordis 不会重挂插件，
 // 因此 apply 每次都要通过 deref 读最新值，而不是在加载时缓存。
@@ -16,6 +17,7 @@ export const Config = z.object({
   hotkey: z.string().default(DEFAULT_HOTKEY).description('全局截图快捷键，例如 Ctrl+Shift+S').volatile(),
   pythonPath: z.string().default('').description('Python 解释器路径，留空自动查找').volatile(),
   saveDir: z.string().default('').description('截图保存目录，留空保存到 图片/DSH截图').volatile(),
+  autoPasteToDsh: z.boolean().default(false).description('确认截图后自动粘贴到 DSH 输入框附件位').volatile(),
 })
 
 function deref(value) {
@@ -153,14 +155,15 @@ function settings(ctx, config) {
   const hotkey = normalizeHotkey(deref(config.hotkey)) ?? DEFAULT_HOTKEY
   const pythonPath = deref(config.pythonPath) || ''
   const saveDir = deref(config.saveDir) || ''
-  return { hotkey, pythonPath, saveDir }
+  const autoPasteToDsh = !!deref(config.autoPasteToDsh)
+  return { hotkey, pythonPath, saveDir, autoPasteToDsh }
 }
 
 async function ensureDaemon(ctx, config) {
   if (await ping()) return
   if (starting) return starting
   starting = (async () => {
-    const { hotkey, pythonPath, saveDir } = settings(ctx, config)
+    const { hotkey, pythonPath, saveDir, autoPasteToDsh } = settings(ctx, config)
     const python = await resolvePython(ctx, pythonPath)
     if (!existsSync(SCRIPT)) throw new Error(`截图脚本缺失: ${SCRIPT}`)
     daemonHandle = ctx.subprocess.spawn({
@@ -169,6 +172,7 @@ async function ensureDaemon(ctx, config) {
       env: {
         ...process.env,
         ...(saveDir ? { DSH_SHOT_SAVE_DIR: saveDir } : {}),
+        ...(autoPasteToDsh ? { DSH_AUTO_PASTE_TO_DSH: '1' } : {}),
       },
       stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } },
       graceMs: 1500,
@@ -179,6 +183,9 @@ async function ensureDaemon(ctx, config) {
       if (pong) {
         appliedHotkey = pong.hotkey || hotkey
         if (pong.hotkey !== hotkey) await ipc({ cmd: 'set_hotkey', hotkey })
+        if (!!pong.autoPasteToDsh !== autoPasteToDsh) {
+          await ipc({ cmd: 'set_auto_paste', enabled: autoPasteToDsh })
+        }
         return
       }
     }
@@ -218,7 +225,7 @@ export function apply(ctx, config = {}) {
     if (starting || migrating) return
     try {
       const pong = await ping()
-      if (pong && !pong.hotkey) {
+      if (pong && (!pong.hotkey || pong.version !== VERSION)) {
         migrating = ipc({ cmd: 'stop' }, 2000).catch(() => {})
         await migrating
         await new Promise(resolve => setTimeout(resolve, 400))
@@ -231,7 +238,7 @@ export function apply(ctx, config = {}) {
       log(ctx, `截图服务检查失败: ${error.message}`)
     }
     await ensureDaemon(ctx, config)
-    const { hotkey } = settings(ctx, config)
+    const { hotkey, autoPasteToDsh } = settings(ctx, config)
     const live = await ping()
     if (!live) throw new Error('截图服务未响应')
     if (live.hotkey !== hotkey) {
@@ -241,15 +248,18 @@ export function apply(ctx, config = {}) {
     } else {
       appliedHotkey = live.hotkey
     }
+    if (!!live.autoPasteToDsh !== autoPasteToDsh) {
+      await ipc({ cmd: 'set_auto_paste', enabled: autoPasteToDsh }, 5000)
+    }
   }
-  kickDaemon()
+  kickDaemon().catch(error => log(ctx, `截图服务拉起失败: ${error.message}`))
   const watchdog = setInterval(() => {
     kickDaemon().catch(error => log(ctx, `守护进程拉起失败: ${error.message}`))
   }, 1500)
 
   const captureTool = {
     name: 'screenshot_capture',
-    description: '唤起快捷键截图工具：用户可用鼠标框选/点选窗口，画矩形、椭圆、箭头、文字、马赛克，撤销/重做、另存为 PNG。默认快捷键 Ctrl+Shift+S 也可唤起。选区内双击、按 Enter 或点完成按钮确认后，截图自动写入系统剪贴板并保存 PNG，返回截图路径与尺寸。',
+    description: '唤起快捷键截图工具：用户可用鼠标框选/点选窗口，画矩形、椭圆、箭头、文字、马赛克，撤销/重做、另存为 PNG。默认快捷键 Ctrl+Shift+S 也可唤起。选区内双击、按 Enter 或点完成按钮确认后，截图自动写入系统剪贴板并保存 PNG，返回截图路径与尺寸；点击工具栏「贴到 DSH」按钮或启用设置后，还会自动把结果粘贴到 DSH 输入框附件位。',
     parameters: {
       type: 'object',
       properties: {
@@ -266,6 +276,7 @@ export function apply(ctx, config = {}) {
           width: { type: 'number' },
           height: { type: 'number' },
           copied: { type: 'boolean' },
+          pastedToDsh: { type: 'boolean' },
           error: { type: 'string' },
         },
       },
@@ -294,7 +305,7 @@ export function apply(ctx, config = {}) {
     output: {
       schema: {
         type: 'object',
-        properties: { ok: { type: 'boolean' }, running: { type: 'boolean' }, version: { type: 'string' } },
+        properties: { ok: { type: 'boolean' }, running: { type: 'boolean' }, version: { type: 'string' }, autoPasteToDsh: { type: 'boolean' } },
       },
       render: (args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
     },
@@ -306,6 +317,7 @@ export function apply(ctx, config = {}) {
         version: result?.version ?? null,
         hotkey: result ? (result.hotkey ?? appliedHotkey ?? null) : null,
         configuredHotkey: settings(ctx, config).hotkey,
+        autoPasteToDsh: result ? !!result.autoPasteToDsh : settings(ctx, config).autoPasteToDsh,
       })
     },
   }
@@ -341,7 +353,7 @@ export function apply(ctx, config = {}) {
           if (!sameOrigin(req)) return send(403, { ok: false, error: 'cross-origin request rejected' })
           if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, { ok: false, error: 'method not allowed' })
           const pong = await ping()
-          const { hotkey } = settings(ctx, config)
+          const { hotkey, autoPasteToDsh } = settings(ctx, config)
           return send(200, {
             ok: !!pong,
             running: !!pong,
@@ -349,6 +361,7 @@ export function apply(ctx, config = {}) {
             configuredHotkey: hotkey,
             version: pong?.version ?? null,
             suspended: !!pong?.suspended,
+            autoPasteToDsh: pong ? !!pong.autoPasteToDsh : autoPasteToDsh,
           })
         })
         register('/dsh-hotkey-screenshot/hotkey/suspend', async (req, res) => {
@@ -377,6 +390,27 @@ export function apply(ctx, config = {}) {
             if (!pong) return send(503, { ok: false, error: '截图服务未运行' })
             const suspended = await setHotkeySuspended(!!body.suspended)
             return send(200, { ok: true, suspended })
+          } catch (error) {
+            return send(500, { ok: false, error: error.message })
+          }
+        })
+        register('/dsh-hotkey-screenshot/capture', async (req, res) => {
+          const send = (status, body) => {
+            const payload = JSON.stringify(body)
+            res.writeHead(status, {
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': 'no-store',
+              'content-length': Buffer.byteLength(payload),
+            })
+            res.end(payload)
+          }
+          if (!sameOrigin(req)) return send(403, { ok: false, error: 'cross-origin request rejected' })
+          if (req.method !== 'POST') return send(405, { ok: false, error: 'method not allowed' })
+          try {
+            await ensureDaemon(ctx, config)
+            await kickDaemon()
+            const result = await ipc({ cmd: 'capture' }, 600000)
+            return send(200, result)
           } catch (error) {
             return send(500, { ok: false, error: error.message })
           }

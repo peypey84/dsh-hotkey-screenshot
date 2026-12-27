@@ -155,4 +155,115 @@ check(a._drag_active is False and a.canvas.itemcget(a._drag_overlay_items[0], "s
 check(a.sel == (100, 100, 300, 250), "释放后选区正确")
 a.destroy()
 
+# 10. 全部标注方式拖拽期轻量预览：不触发全屏 render，矢量预览跟随鼠标 ------
+for mode in ("rect", "ellipse", "arrow", "mosaic"):
+    a = make_app()
+    drag(a, (50, 40), (350, 300))
+    a.set_mode(mode)
+    renders = []
+    orig_render = a.render
+    a.render = lambda *args, **kwargs: renders.append(1) or orig_render(*args, **kwargs)
+    a.on_press(Ev(120, 100))
+    a.on_drag(Ev(200, 160))
+    a._last_ann_preview_ts = 0.0  # 跳过马赛克 16ms 节流窗口，验证最新坐标
+    a.on_drag(Ev(280, 220))
+    check(a._ann_preview_active is True, f"{mode} 拖拽期间启用轻量预览")
+    check(len(renders) == 0, f"{mode} 拖拽期间不重建全屏画面")
+    if mode == "mosaic":
+        check(a.canvas.itemcget(a._ann_overlay_items["mosaic_img"], "state") == "normal",
+              "mosaic 拖拽预览显示局部马赛克")
+        check(a.canvas.coords(a._ann_overlay_items["mosaic_rect"]) == [120.0, 100.0, 280.0, 220.0],
+              "mosaic 预览框跟随鼠标")
+    else:
+        check(a.canvas.coords(a._ann_overlay_items[mode]) == [120.0, 100.0, 280.0, 220.0],
+              f"{mode} 矢量预览坐标跟随鼠标")
+    a.on_release(Ev(280, 220))
+    check(len(a.anns) == 1 and a.anns[0]["type"] == mode, f"{mode} 释放后写入最终标注")
+    check(a._ann_preview_active is False, f"{mode} 释放后结束预览")
+    a.destroy()
+
+# 11. 自动粘贴到 DSH 输入框 ---------------------------------------------------
+orig_paste = mod.paste_image_to_dsh
+orig_find = mod.find_dsh_window
+
+paste_calls = []
+destroyed_before_paste = []
+mod.paste_image_to_dsh = lambda: paste_calls.append(destroyed_before_paste[:]) or True
+
+a = mod.ShotApp(preload=Image.new("RGB", (640, 480), (30, 60, 90)), auto_paste_to_dsh=True)
+drag(a, (100, 80), (420, 320))
+_orig_destroy = a.destroy
+
+
+def _mark_destroy():
+    destroyed_before_paste.append(True)
+    _orig_destroy()
+
+
+a.destroy = _mark_destroy
+a.on_confirm()
+check(len(paste_calls) == 1, "开启自动粘贴时确认后调用粘贴")
+check(paste_calls == [[True]], "先关闭截图蒙层再粘贴到 DSH")
+check(a.result.get("pastedToDsh") is True, "确认结果包含 pastedToDsh")
+a.destroy()
+
+paste_calls.clear()
+a = mod.ShotApp(preload=Image.new("RGB", (640, 480), (30, 60, 90)))
+drag(a, (100, 80), (420, 320))
+a.on_confirm()
+check(len(paste_calls) == 0, "默认关闭自动粘贴时不调用粘贴")
+check(a.result.get("pastedToDsh") is False, "未粘贴时 pastedToDsh 为 False")
+a.destroy()
+
+paste_calls.clear()
+a = mod.ShotApp(preload=Image.new("RGB", (640, 480), (30, 60, 90)))
+drag(a, (100, 80), (420, 320))
+a.on_confirm(paste_to_dsh=True)
+check(len(paste_calls) == 1, "工具栏手动粘贴按钮独立于自动粘贴开关")
+check(a.result.get("pastedToDsh") is True, "手动粘贴结果包含 pastedToDsh")
+a.destroy()
+
+mod.paste_image_to_dsh = orig_paste
+
+# 无 DSH 窗口时安全降级，不发送任何按键
+mod.find_dsh_window = lambda: 0
+check(mod.paste_image_to_dsh() is False, "找不到 DSH 窗口时粘贴返回 False")
+mod.find_dsh_window = orig_find
+
+# 找到 DSH 窗口时聚焦并发送 Ctrl+V
+key_events = []
+focus_hwnd = [4321]
+u32 = mod._user32
+orig_fg = u32.GetForegroundWindow
+orig_set_fg = u32.SetForegroundWindow
+orig_top = u32.BringWindowToTop
+orig_attach = u32.AttachThreadInput
+orig_key = u32.keybd_event
+try:
+    mod.find_dsh_window = lambda: 4321
+    u32.GetForegroundWindow = lambda: focus_hwnd[0]
+    u32.SetForegroundWindow = lambda hwnd: True
+    u32.BringWindowToTop = lambda hwnd: True
+    u32.AttachThreadInput = lambda a, b, c: False
+    u32.keybd_event = lambda vk, scan, flags, extra: key_events.append((vk, flags))
+    check(mod.paste_image_to_dsh() is True, "聚焦 DSH 窗口后粘贴返回 True")
+    check(key_events == [(0x11, 0), (ord('V'), 0), (ord('V'), 2), (0x11, 2)],
+          "按 Ctrl+V 顺序发送并释放按键")
+    focus_hwnd[0] = 9999
+    key_events.clear()
+    check(mod.paste_image_to_dsh() is False, "无法聚焦 DSH 窗口时不发送按键")
+    check(key_events == [], "聚焦失败时按键序列为空")
+finally:
+    mod.find_dsh_window = orig_find
+    u32.GetForegroundWindow = orig_fg
+    u32.SetForegroundWindow = orig_set_fg
+    u32.BringWindowToTop = orig_top
+    u32.AttachThreadInput = orig_attach
+    u32.keybd_event = orig_key
+
+d = mod.Daemon()
+check(d.auto_paste_to_dsh is False, "守护进程自动粘贴默认关闭")
+check(d.set_auto_paste(True) is True and d.auto_paste_to_dsh is True, "守护进程可通过 IPC 开启自动粘贴")
+check(d.set_auto_paste(False) is False and d.auto_paste_to_dsh is False, "守护进程可通过 IPC 关闭自动粘贴")
+
 print("ALL PASSED (%d checks)" % checks)

@@ -44,7 +44,7 @@ IPC_HOST = "127.0.0.1"
 IPC_PORT = 18765
 DEFAULT_SAVE_DIR = Path(os.environ.get("DSH_SHOT_SAVE_DIR", str(Path.home() / "Pictures" / "DSH截图")))
 DEFAULT_HOTKEY = "Ctrl+Shift+S"
-APP_VERSION = "1.4.3"
+APP_VERSION = "1.4.4"
 HOTKEY_MOD_ORDER = ("Ctrl", "Alt", "Shift", "Win")
 HOTKEY_MOD_VK = {"Ctrl": 0x11, "Alt": 0x12, "Shift": 0x10, "Win": 0x5B}
 HOTKEY_MAIN_VK: dict[str, int] = {chr(c): c for c in range(ord("A"), ord("Z") + 1)}
@@ -145,6 +145,22 @@ _user32.ShowWindow.argtypes = [_wt.HWND, ctypes.c_int]
 _user32.ShowWindow.restype = _wt.BOOL
 _user32.PostMessageW.argtypes = [_wt.HWND, _wt.UINT, _wt.WPARAM, _wt.LPARAM]
 _user32.PostMessageW.restype = _wt.BOOL
+_user32.GetWindowTextW.argtypes = [_wt.HWND, _wt.LPWSTR, ctypes.c_int]
+_user32.GetWindowTextW.restype = ctypes.c_int
+_user32.IsIconic.argtypes = [_wt.HWND]
+_user32.IsIconic.restype = _wt.BOOL
+_user32.SetForegroundWindow.argtypes = [_wt.HWND]
+_user32.SetForegroundWindow.restype = _wt.BOOL
+_user32.BringWindowToTop.argtypes = [_wt.HWND]
+_user32.BringWindowToTop.restype = _wt.BOOL
+_user32.GetForegroundWindow.argtypes = []
+_user32.GetForegroundWindow.restype = _wt.HWND
+_user32.GetWindowThreadProcessId.argtypes = [_wt.HWND, ctypes.POINTER(_wt.DWORD)]
+_user32.GetWindowThreadProcessId.restype = _wt.DWORD
+_user32.AttachThreadInput.argtypes = [_wt.DWORD, _wt.DWORD, _wt.BOOL]
+_user32.AttachThreadInput.restype = _wt.BOOL
+_user32.keybd_event.argtypes = [_wt.BYTE, _wt.BYTE, _wt.DWORD, ctypes.c_size_t]
+_user32.keybd_event.restype = None
 
 try:
     _dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
@@ -156,6 +172,9 @@ except Exception:  # pragma: no cover
 GA_ROOT = 2
 SW_HIDE = 0
 SW_SHOW = 5
+SW_RESTORE = 9
+VK_CONTROL = 0x11
+KEYEVENTF_KEYUP = 0x0002
 
 # 桌面/任务栏/NVIDIA 覆盖层这类覆盖整屏的窗口不应被当作“鼠标下的窗口”。
 # CEF-OSC-WIDGET 是 NVIDIA GeForce Experience 覆盖层（全屏透明），
@@ -349,6 +368,81 @@ def set_clipboard_image(img: Image.Image) -> bool:
     return False
 
 
+def find_dsh_window() -> int:
+    """查找可见的 DSH 桌面主窗口句柄；找不到返回 0。
+
+    DSH 桌面版是 Electron 窗口，标题以「DeepSeek Harness」结尾（可能带会话名前缀）。
+    只匹配可见且非最小化的顶层窗口，避免把截图贴到别的程序。
+    """
+    found: list[int] = []
+
+    @_WNDENUMPROC
+    def enum_cb(hwnd, _lparam):
+        if not _user32.IsWindowVisible(hwnd) or _user32.IsIconic(hwnd):
+            return True
+        buf = ctypes.create_unicode_buffer(512)
+        _user32.GetWindowTextW(hwnd, buf, len(buf))
+        title = buf.value
+        if "DeepSeek Harness" in title:
+            found.append(int(hwnd))
+        return True
+
+    try:
+        _user32.EnumWindows(enum_cb, 0)
+    except Exception:
+        return 0
+    if not found:
+        return 0
+    fg = _user32.GetForegroundWindow()
+    # 若 DSH 已是前台窗口，优先选它，避免多窗口时选错。
+    for hwnd in found:
+        if fg and hwnd == int(fg):
+            return hwnd
+    return found[0]
+
+
+def paste_image_to_dsh() -> bool:
+    """把当前系统剪贴板中的图片粘贴到 DSH 输入框附件轨；找不到 DSH 窗口返回 False。
+
+    DSH 前端在 document 和编辑器上都监听 paste，并从 clipboardData 读取图片文件
+    上传到会话草稿；因此聚焦 DSH 窗口并发送 Ctrl+V 即可把图片放进输入框附件位。
+    """
+    hwnd = find_dsh_window()
+    if not hwnd:
+        return False
+    try:
+        cur_tid = _kernel32.GetCurrentThreadId()
+        fg = _user32.GetForegroundWindow()
+        fg_tid = _user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        tgt_tid = _user32.GetWindowThreadProcessId(hwnd, None)
+        attached_fg = False
+        attached_tgt = False
+        if fg_tid and fg_tid != cur_tid:
+            attached_fg = bool(_user32.AttachThreadInput(cur_tid, fg_tid, True))
+        if tgt_tid and tgt_tid != cur_tid:
+            attached_tgt = bool(_user32.AttachThreadInput(cur_tid, tgt_tid, True))
+        try:
+            _user32.BringWindowToTop(hwnd)
+            _user32.SetForegroundWindow(hwnd)
+        finally:
+            if attached_tgt:
+                _user32.AttachThreadInput(cur_tid, tgt_tid, False)
+            if attached_fg:
+                _user32.AttachThreadInput(cur_tid, fg_tid, False)
+        time.sleep(0.08)
+        if _user32.GetForegroundWindow() != hwnd:
+            return False
+        _user32.keybd_event(VK_CONTROL, 0, 0, 0)
+        try:
+            _user32.keybd_event(ord("V"), 0, 0, 0)
+            _user32.keybd_event(ord("V"), 0, KEYEVENTF_KEYUP, 0)
+        finally:
+            _user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+        return True
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------------------
 # 标注绘制
 # ---------------------------------------------------------------------------
@@ -463,6 +557,12 @@ def _make_stroke_icon(kind: str, size: int, color: str) -> Image.Image:
         stroke([(12, 3.4), (12, 14.2)], closed_caps=False)
         stroke([(6.9, 9.3), (12, 14.2), (17.1, 9.3)])
         stroke([(4.2, 14.6), (4.2, 20.6), (19.8, 20.6), (19.8, 14.6)])
+    elif kind == "paste":
+        # 剪贴板 + 向下的粘贴箭头（贴到 DSH 输入框）。
+        stroke([(7.4, 3.4), (16.6, 3.4), (16.6, 6.0), (7.4, 6.0), (7.4, 3.4)], closed_caps=False)
+        stroke([(4.2, 6.0), (4.2, 20.6), (19.8, 20.6), (19.8, 6.0)], closed_caps=False)
+        stroke([(12, 9.5), (12, 16.5)], closed_caps=False)
+        stroke([(9.2, 13.8), (12, 16.5), (14.8, 13.8)], closed_caps=False)
     # 灰度遮罩先轻微平滑再重设对比度，缩回目标尺寸时边缘更干净。
     mask = mask.filter(ImageFilter.SMOOTH)
     mask = mask.point(lambda v: 0 if v < 40 else (255 if v > 215 else int((v - 40) * 255 / 175)))
@@ -478,7 +578,7 @@ def make_toolbar_icon(kind: str, size: int = 24, color: str = "#333333") -> Imag
     相比 Unicode 字符（▭○↗✎…），自绘线条图标在不同字体/系统下表现一致、
     质感统一，配合按钮悬浮重绘即可实现精致工具栏。
     """
-    if kind in ("undo", "redo", "save"):
+    if kind in ("undo", "redo", "save", "paste"):
         return _make_stroke_icon(kind, size, color)
     s = size
     img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
@@ -643,7 +743,8 @@ class _IconButton:
 class ShotApp:
     """全屏覆盖式截图编辑器。触发后通过 self.result 返回结果。"""
 
-    def __init__(self, preload: Optional[Image.Image] = None, callback=None):
+    def __init__(self, preload: Optional[Image.Image] = None, callback=None,
+                 auto_paste_to_dsh: bool = False):
         self.root = tk.Tk()
         self.root.withdraw()
         self.left, self.top, self.vw, self.vh = virtual_screen_rect()
@@ -655,6 +756,7 @@ class ShotApp:
 
         self.base: Image.Image = preload or grab_screen()
         self.display = self.base.copy()
+        self.auto_paste_to_dsh = bool(auto_paste_to_dsh)
         self.mode = "select"
         self.color = COLORS[0][0]
         self.width = 3
@@ -681,6 +783,13 @@ class ShotApp:
         self._drag_overlay_items: list[int] = []
         self._flush_job: Optional[str] = None
         self._drag_cache_sig: Any = None
+        # 标注拖拽预览：与框选共用静态底图缓存，预览形状由 Canvas 矢量项绘制，
+        # 不再对每个 Motion 重建全屏 PhotoImage（红框/椭圆/箭头/马赛克同样卡顿）。
+        self._ann_preview_active = False
+        self._ann_overlay_items: dict[str, int] = {}
+        self._ann_mosaic_photo: Optional[ImageTk.PhotoImage] = None
+        self._drag_static_img: Optional[Image.Image] = None
+        self._last_ann_preview_ts = 0.0
 
         self.canvas = tk.Canvas(self.root, width=self.vw, height=self.vh, highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
@@ -812,6 +921,7 @@ class ShotApp:
         sep.pack(side="left", fill="y", padx=3, pady=6)
 
         icon_btn(row, "save", self.save_selection, "另存为 PNG")
+        icon_btn(row, "paste", lambda: self.on_confirm(paste_to_dsh=True), "完成并贴到 DSH 输入框")
         icon_btn(row, "ok", self.on_confirm, "完成 (Enter / 选区内双击)", accent=True)
         icon_btn(row, "cancel", self.cancel, "取消 (Esc)")
 
@@ -926,7 +1036,8 @@ class ShotApp:
         if self.mode == "select":
             self._update_drag_preview(self.norm_box(self.drag_start, (x, y)))
         else:
-            self.render(throttle=True)
+            x0, y0, x1, y1 = self.norm_box(self.drag_start, (x, y))
+            self._update_ann_preview(x0, y0, x1, y1)
 
     def on_release(self, event) -> None:
         if self.drag_start is None:
@@ -1055,6 +1166,7 @@ class ShotApp:
         self._drag_clean_photo = ImageTk.PhotoImage(static)
         self._drag_bright_photo = ImageTk.PhotoImage(bright)
         self._drag_photo = ImageTk.PhotoImage(static)
+        self._drag_static_img = static
         self._drag_prev_box = None
         self._drag_cache_ready = True
         self._drag_cache_sig = self._static_sig()
@@ -1066,6 +1178,84 @@ class ShotApp:
                                                width=2, state="hidden") for _ in range(4)),
                 self.canvas.create_text(0, 0, text="", anchor="nw", fill="#fff", state="hidden"),
             ]
+
+        if not self._ann_overlay_items:
+            self._ann_overlay_items = {
+                "rect": self.canvas.create_rectangle(0, 0, 0, 0, state="hidden"),
+                "ellipse": self.canvas.create_oval(0, 0, 0, 0, state="hidden"),
+                "arrow": self.canvas.create_line(0, 0, 0, 0, arrow="last", state="hidden"),
+                "mosaic_img": self.canvas.create_image(0, 0, anchor="nw", state="hidden"),
+                "mosaic_rect": self.canvas.create_rectangle(0, 0, 0, 0, state="hidden"),
+            }
+
+    def _prepare_ann_preview(self) -> None:
+        """开始标注拖拽：取消待执行的全屏重绘，切换到底图缓存 + 矢量预览。"""
+        job = getattr(self, "_flush_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+            self._flush_job = None
+        self._render_pending = False
+        self._finish_drag_preview()
+        if not self._drag_cache_ready or self._drag_cache_sig != self._static_sig():
+            self._build_drag_cache()
+        self.root.tk.call(self._drag_photo, "copy", self._drag_clean_photo)
+        self.canvas.itemconfig(self._img_item, image=self._drag_photo)
+        self._ann_preview_active = True
+
+    def _update_ann_preview(self, x0: int, y0: int, x1: int, y1: int) -> None:
+        """标注拖拽每帧只更新 Canvas 矢量项（马赛克只处理局部裁剪），实现低延迟跟随。"""
+        if not self._ann_preview_active:
+            self._prepare_ann_preview()
+        mode = self.mode
+        canvas = self.canvas
+        if mode == "mosaic":
+            now = time.perf_counter()
+            if now - self._last_ann_preview_ts < 0.016:
+                return
+            self._last_ann_preview_ts = now
+            cx0, cy0, cx1, cy1 = self._clamp_box((x0, y0, x1, y1))
+            img_item = self._ann_overlay_items["mosaic_img"]
+            rect_item = self._ann_overlay_items["mosaic_rect"]
+            canvas.itemconfig(rect_item, outline=self.color, width=2, state="normal")
+            canvas.coords(rect_item, x0, y0, x1, y1)
+            if cx1 > cx0 and cy1 > cy0 and self._drag_static_img is not None:
+                block = 10
+                crop = self._drag_static_img.crop((cx0, cy0, cx1, cy1))
+                small = crop.resize((max(1, (cx1 - cx0) // block), max(1, (cy1 - cy0) // block)))
+                self._ann_mosaic_photo = ImageTk.PhotoImage(
+                    small.resize((cx1 - cx0, cy1 - cy0), Image.Resampling.NEAREST)
+                )
+                canvas.itemconfig(img_item, image=self._ann_mosaic_photo, state="normal")
+                canvas.coords(img_item, cx0, cy0)
+            else:
+                canvas.itemconfig(img_item, state="hidden")
+            return
+        item = self._ann_overlay_items.get(mode)
+        if item is None:
+            return
+        if mode == "arrow":
+            head = max(10, self.width * 4)
+            import math
+            length = max(4, int(round(head * math.cos(math.pi / 7))))
+            half = max(2, int(round(head * math.sin(math.pi / 7))))
+            canvas.itemconfig(item, fill=self.color, width=self.width,
+                              arrowshape=(length, length, half), state="normal")
+        else:
+            canvas.itemconfig(item, outline=self.color, width=self.width, state="normal")
+        canvas.coords(item, x0, y0, x1, y1)
+
+    def _finish_ann_preview(self) -> None:
+        """结束标注拖拽预览，交回完整 render() 把最终标注烘焙进底图。"""
+        self._ann_preview_active = False
+        self._ann_mosaic_photo = None
+        for item in self._ann_overlay_items.values():
+            try:
+                self.canvas.itemconfig(item, state="hidden")
+            except Exception:
+                pass
 
     def _prepare_drag_preview(self) -> None:
         """开始拖拽：恢复干净底图并接管画布，无需重建全屏 PhotoImage。"""
@@ -1124,6 +1314,7 @@ class ShotApp:
 
     def render(self, throttle: bool = False) -> None:
         self._finish_drag_preview()
+        self._finish_ann_preview()
         # Motion 事件可能每秒触发上百次，节流到 ~60fps，避免事件积压导致卡顿/假死。
         if throttle:
             now = time.perf_counter()
@@ -1203,7 +1394,7 @@ class ShotApp:
         self.render()
 
     # -- finish -----------------------------------------------------------
-    def on_confirm(self) -> None:
+    def on_confirm(self, paste_to_dsh: Optional[bool] = None) -> None:
         box = self.sel or (0, 0, self.base.width, self.base.height)
         x0, y0, x1, y1 = box
         if x1 - x0 < 5 or y1 - y0 < 5:
@@ -1217,10 +1408,17 @@ class ShotApp:
             messagebox.showerror("保存失败", str(exc), parent=self.root)
             return
         copied = set_clipboard_image(crop)
+        should_paste = self.auto_paste_to_dsh if paste_to_dsh is None else bool(paste_to_dsh)
         # 确认即完成：先把标注结果落盘、写入系统剪贴板，然后立即关闭截图窗口。
         self.result = {"ok": True, "cancelled": False, "path": saved,
-                       "copied": copied, "width": crop.width, "height": crop.height}
+                       "copied": copied, "pastedToDsh": False,
+                       "width": crop.width, "height": crop.height}
         self.destroy()
+        # 蒙层必须彻底关闭后再切换焦点，否则 topmost 的截图窗口会挡住 DSH，
+        # SetForegroundWindow 可能失败，Ctrl+V 也会发给截图窗口自己。
+        if should_paste and copied:
+            time.sleep(0.06)
+            self.result["pastedToDsh"] = paste_image_to_dsh()
 
     @staticmethod
     def save_image(img: Image.Image) -> str:
@@ -1291,6 +1489,7 @@ class Daemon:
         self.hotkey_suspended = False
         self.running = True
         self.hotkey = DEFAULT_HOTKEY
+        self.auto_paste_to_dsh = os.environ.get("DSH_AUTO_PASTE_TO_DSH", "").strip().lower() in ("1", "true", "yes")
         parsed = parse_hotkey(DEFAULT_HOTKEY)
         self.hotkey_vks = parsed[1] if parsed else []
 
@@ -1302,6 +1501,10 @@ class Daemon:
         self.hotkey, self.hotkey_vks = parsed
         return True
 
+    def set_auto_paste(self, enabled: Any) -> bool:
+        self.auto_paste_to_dsh = bool(enabled)
+        return self.auto_paste_to_dsh
+
     def hotkey_pressed(self) -> bool:
         vks = self.hotkey_vks
         return bool(vks) and all(key_down(vk) for vk in vks)
@@ -1311,7 +1514,7 @@ class Daemon:
 
         def worker():
             try:
-                app = ShotApp(preload=preload)
+                app = ShotApp(preload=preload, auto_paste_to_dsh=daemon.auto_paste_to_dsh)
                 result = app.run()
             except Exception as exc:
                 result = {"ok": False, "error": str(exc), "trace": traceback.format_exc()}
@@ -1357,12 +1560,15 @@ class Daemon:
                     cmd = req.get("cmd", "capture")
                     if cmd == "ping":
                         resp = {"ok": True, "pong": True, "version": APP_VERSION,
-                                "hotkey": daemon.hotkey, "suspended": daemon.hotkey_suspended}
+                                "hotkey": daemon.hotkey, "suspended": daemon.hotkey_suspended,
+                                "autoPasteToDsh": daemon.auto_paste_to_dsh}
                     elif cmd == "set_hotkey":
                         if daemon.set_hotkey(req.get("hotkey")):
                             resp = {"ok": True, "hotkey": daemon.hotkey}
                         else:
                             resp = {"ok": False, "error": "无效的快捷键（需要至少一个修饰键和一个主键）"}
+                    elif cmd == "set_auto_paste":
+                        resp = {"ok": True, "autoPasteToDsh": daemon.set_auto_paste(req.get("enabled"))}
                     elif cmd == "suspend_hotkey":
                         daemon.hotkey_suspended = bool(req.get("suspended", True))
                         resp = {"ok": True, "suspended": daemon.hotkey_suspended}
@@ -1388,7 +1594,8 @@ class Daemon:
 
         self.server = Server((IPC_HOST, IPC_PORT), Handler)
         threading.Thread(target=self.hotkey_loop, daemon=True).start()
-        print(json.dumps({"ok": True, "listening": f"{IPC_HOST}:{IPC_PORT}", "hotkey": self.hotkey, "version": APP_VERSION}), flush=True)
+        print(json.dumps({"ok": True, "listening": f"{IPC_HOST}:{IPC_PORT}", "hotkey": self.hotkey,
+                          "autoPasteToDsh": self.auto_paste_to_dsh, "version": APP_VERSION}), flush=True)
         try:
             self.server.serve_forever()
         except KeyboardInterrupt:

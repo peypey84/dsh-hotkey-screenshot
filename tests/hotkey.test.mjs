@@ -28,6 +28,16 @@ test('设置默认值与公开包身份一致', () => {
   assert.equal(defaults.hotkey.get(), 'Ctrl+Shift+S')
   assert.equal(defaults.pythonPath.get(), '')
   assert.equal(defaults.saveDir.get(), '')
+  assert.equal(defaults.autoPasteToDsh.get(), false)
+})
+
+test('自动粘贴依赖：宿主错误有兜底，旧版守护进程会自动升级', async () => {
+  const source = await readFile(join(ROOT, 'index.js'), 'utf8')
+  assert.match(source, /const \{ hotkey, autoPasteToDsh \} = settings\(ctx, config\)/)
+  assert.match(source, /kickDaemon\(\)\.catch\(error => log/)
+  assert.match(source, /kickDaemon\(\)\.catch\(error => log\(ctx, `守护进程拉起失败/)
+  assert.doesNotMatch(source, /^\s*kickDaemon\(\)\s*$/m)
+  assert.match(source, /pong\.version !== VERSION/)
 })
 
 test('清单、零凭据补丁和截图声明指向仓库内真实文件', async () => {

@@ -20,16 +20,25 @@ window.__ModuleLoader__.load({
 
     var React = require('react')
     var h = React.createElement
+    var createPortal = null
+    try {
+      var reactDom = require('react-dom')
+      if (reactDom && typeof reactDom.createPortal === 'function') createPortal = reactDom.createPortal
+    } catch (e) { createPortal = null }
 
     var SETTINGS_SLOT = 'settings.section'
     var SETTINGS_ICON_SLOT = 'settings.section.icon'
     var SETTINGS_ENTRY_ID = 'dsh-hotkey-screenshot-settings'
     var SETTINGS_ORDER = 64
+    var COMPOSER_SLOT = 'conversation.input.left'
+    var COMPOSER_ENTRY_ID = 'dsh-hotkey-screenshot-composer'
+    var COMPOSER_ORDER = 26
     // Loader entry id first; the include: spelling is what some desktop
     // profiles use. configForms keys its form by whatever the host serves.
     var NS_CANDIDATES = ['dsh-hotkey-screenshot', 'include:dsh-hotkey-screenshot']
     var STATUS_PATH = '/dsh-hotkey-screenshot/status'
     var SUSPEND_PATH = '/dsh-hotkey-screenshot/hotkey/suspend'
+    var CAPTURE_PATH = '/dsh-hotkey-screenshot/capture'
     var DEFAULT_HOTKEY = 'Ctrl+Shift+S'
     var RECORD_TIMEOUT_MS = 20000
 
@@ -64,6 +73,19 @@ window.__ModuleLoader__.load({
         version: '版本',
         hint: '保存后立即生效并写入配置，重启 DSH 后仍保留。旧快捷键同时失效。',
         checkFailed: '状态检查失败',
+        pasteGroup: '粘贴到 DSH',
+        pasteLabel: '确认截图后自动粘贴到输入框',
+        pasteHint: '开启后，完成截图会把标注结果写入剪贴板并自动粘贴到当前 DSH 会话的输入框附件位；也可在截图工具栏点击「贴到 DSH」按钮手动粘贴。会覆盖系统剪贴板图片并切换窗口焦点。',
+        pasteSaved: '已保存，自动粘贴设置立即生效。',
+        pasteSaveFailed: '保存失败，自动粘贴设置未更改。',
+        composerLabel: '截图',
+        composerTip: '打开截图工具，框选、标注并确认',
+        composerMenu: '截图选项',
+        composerAutoPaste: '自动加入输入框',
+        composerAutoPasteHint: '截图完成后自动粘贴到当前输入框附件位',
+        composerBusy: '截图服务启动中…',
+        composerFailed: '无法唤起截图，请检查截图服务是否运行。',
+        composerSaveFailed: '设置保存失败，请稍后重试。',
       },
       en: {
         nav: 'Screenshot',
@@ -95,6 +117,19 @@ window.__ModuleLoader__.load({
         version: 'Version',
         hint: 'Takes effect immediately and is saved across DSH restarts. The old hotkey stops working.',
         checkFailed: 'Status check failed',
+        pasteGroup: 'Paste into DSH',
+        pasteLabel: 'Auto-paste confirmed screenshots into the composer',
+        pasteHint: 'When enabled, confirming a capture copies the annotated image to the clipboard and pastes it into the current DSH composer attachment rail. You can also click the "Paste to DSH" button on the capture toolbar. This overwrites the clipboard image and switches window focus.',
+        pasteSaved: 'Saved. Auto-paste is active now.',
+        pasteSaveFailed: 'Save failed. Auto-paste was not changed.',
+        composerLabel: 'Screenshot',
+        composerTip: 'Open the screenshot tool to capture and annotate',
+        composerMenu: 'Screenshot options',
+        composerAutoPaste: 'Auto-add to composer',
+        composerAutoPasteHint: 'Paste the confirmed screenshot into this composer automatically',
+        composerBusy: 'Starting capture service…',
+        composerFailed: 'Could not start capture. Check that the capture service is running.',
+        composerSaveFailed: 'Could not save the setting. Please try again.',
       },
     }
 
@@ -439,6 +474,27 @@ window.__ModuleLoader__.load({
         })
       }, [form, refresh, stopRecording, t])
 
+      var toggleAutoPaste = React.useCallback(function (enabled) {
+        if (!form) return
+        setBusy('paste')
+        setNotice(null)
+        Promise.resolve(form.set('autoPasteToDsh', !!enabled)).then(function (ok) {
+          if (!mounted.current) return
+          setBusy('')
+          if (ok) {
+            setNotice({ tone: 'ok', text: t.pasteSaved })
+            setTimeout(function () { refresh() }, 400)
+            setTimeout(function () { refresh() }, 2200)
+          } else {
+            setNotice({ tone: 'error', text: t.pasteSaveFailed })
+          }
+        }).catch(function () {
+          if (!mounted.current) return
+          setBusy('')
+          setNotice({ tone: 'error', text: t.pasteSaveFailed })
+        })
+      }, [form, refresh, t])
+
       // --- render ---------------------------------------------------------------
       var statusReady = snap && snap.status === 'ready'
       var value = statusReady ? snap.value : undefined
@@ -449,6 +505,9 @@ window.__ModuleLoader__.load({
       var daemonHotkey = live ? normalize(status.hotkey) : undefined
       var savedLabel = configured || t.defaultLabel
       var saving = busy === 'save' || busy === 'reset'
+      var pasteEnabled = statusReady && value && value.autoPasteToDsh !== undefined
+        ? !!unwrap(value.autoPasteToDsh)
+        : !!(status && status.autoPasteToDsh)
 
       var noticeNode = null
       if (notice) noticeNode = h('p', { className: 'dshs-notice dshs-notice--' + notice.tone, role: notice.tone === 'error' ? 'alert' : 'status' }, notice.text)
@@ -500,6 +559,18 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dshs-group' },
           h('h2', { className: 'dshs-groupTitle' }, t.hotkeyGroup),
           body),
+        h('div', { className: 'dshs-group' },
+          h('h2', { className: 'dshs-groupTitle' }, t.pasteGroup),
+          h('div', { className: 'dshs-card' },
+            h('label', { className: 'dshs-row' },
+              h('span', { className: 'dshs-rowHead' }, h('span', { className: 'dshs-rowLabel' }, t.pasteLabel)),
+              h('span', { className: 'dshs-rowValue' },
+                h('input', {
+                  type: 'checkbox', className: 'dshs-toggle',
+                  checked: pasteEnabled, disabled: !writable || !form || busy === 'paste',
+                  onChange: function (e) { toggleAutoPaste(e.target.checked) },
+                }))),
+            h('p', { className: 'dshs-note' }, t.pasteHint))),
         status && live && live.version ? h('p', { className: 'dshs-foot' }, t.version + ' ' + live.version) : null)
     }
 
@@ -536,12 +607,31 @@ window.__ModuleLoader__.load({
       '.dshs-recPreview{font:12px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--dsw-alias-brand-primary)}',
       '@keyframes dshs-pulse{0%,100%{opacity:1}50%{opacity:.3}}',
       '.dshs-note{margin:0;font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary)}',
+      '.dshs-toggle{width:16px;height:16px;cursor:pointer;accent-color:var(--dsw-alias-brand-primary);margin:0}',
+      '.dshs-toggle:disabled{opacity:.45;cursor:not-allowed}',
       '.dshs-notice{margin:0;font-size:12px;line-height:1.6}',
       '.dshs-notice--ok{color:var(--dsw-alias-state-success-primary)}',
       '.dshs-notice--error{color:var(--dsw-alias-state-error-primary)}',
       '.dshs-notice--warn{color:var(--dsw-alias-state-warn-primary)}',
       '.dshs-foot{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary);opacity:.8}',
       '@media (prefers-reduced-motion:reduce){.dshs-rec-dot{animation:none}.dshs-btn{transition:none}}',
+      '.dshc-wrap{position:relative;display:inline-flex;align-items:center}',
+      '.dshc-split{display:inline-flex;align-items:center;height:28px;border-radius:var(--dsw-radius-sm);background-color:transparent;color:var(--dsw-alias-label-secondary);transition:background-color .1s ease}',
+      '.dshc-main,.dshc-caret{display:inline-flex;align-items:center;justify-content:center;height:28px;border:none;background-color:transparent;color:inherit;font:inherit;font-size:13px;font-weight:500;line-height:20px;cursor:pointer;white-space:nowrap;user-select:none;padding:0}',
+      '.dshc-main{gap:6px;padding:0 6px 0 8px;border-radius:var(--dsw-radius-sm) 0 0 var(--dsw-radius-sm)}',
+      '.dshc-caret{width:18px;border-radius:0 var(--dsw-radius-sm) var(--dsw-radius-sm) 0;border-left:1px solid var(--dsw-alias-border-l1)}',
+      '@media (hover:hover){.dshc-split:hover{background-color:var(--dsw-alias-interactive-bg-hover)}}',
+      '.dshc-main:focus-visible,.dshc-caret:focus-visible{outline:2px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,transparent);outline-offset:1px}',
+      '.dshc-main:disabled{cursor:progress;opacity:.65}',
+      '.dshc-menu{z-index:9999;min-width:232px;padding:6px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));box-shadow:0 8px 24px rgba(0,0,0,.18);color:var(--dsw-alias-label-primary);box-sizing:border-box}',
+      '.dshc-menuItem{display:flex;align-items:flex-start;gap:8px;width:100%;padding:8px;border:none;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}',
+      '.dshc-menuItem:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+      '.dshc-check{width:16px;flex:none;color:var(--dsw-alias-brand-primary);font-size:13px;line-height:18px}',
+      '.dshc-menuText{display:flex;flex-direction:column;gap:2px}',
+      '.dshc-menuTitle{font-size:13px;font-weight:500}',
+      '.dshc-menuHint{font-size:11px;color:var(--dsw-alias-label-secondary);line-height:1.4}',
+      '.dshc-notice{position:absolute;bottom:calc(100% + 8px);left:0;z-index:9999;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary);font-size:12px;white-space:nowrap}',
+      '@media (max-width:860px){.dshc-label{display:none}.dshc-main{padding:0 6px}}',
     ].join('')
 
     function installStyles() {
@@ -551,6 +641,197 @@ window.__ModuleLoader__.load({
       el.id = 'dshs-settings-style'
       el.textContent = CSS
       document.head.appendChild(el)
+    }
+
+    /** Composer split control: screenshot button + caret menu with auto-paste toggle. */
+    function ComposerEntry(props) {
+      var ctx = props.__ctx
+      var t = copyFor(ctx)
+      var menuOpenState = React.useState(false)
+      var menuOpen = menuOpenState[0], setMenuOpen = menuOpenState[1]
+      var busyState = React.useState(false)
+      var busy = busyState[0], setBusy = busyState[1]
+      var enabledState = React.useState(false)
+      var enabled = enabledState[0], setEnabled = enabledState[1]
+      var formState = React.useState(null)
+      var form = formState[0], setForm = formState[1]
+      var noticeState = React.useState('')
+      var notice = noticeState[0], setNotice = noticeState[1]
+      var menuPosState = React.useState(null)
+      var menuPos = menuPosState[0], setMenuPos = menuPosState[1]
+      var caretRef = React.useRef(null)
+      var mounted = React.useRef(true)
+
+      React.useEffect(function () {
+        mounted.current = true
+        return function () { mounted.current = false }
+      }, [])
+
+      React.useEffect(function () {
+        var disposed = false
+        var offBinding, offForm
+        function attach(f) {
+          if (offForm) { try { offForm() } catch (e) {} offForm = undefined }
+          if (!f || disposed) return
+          var apply = function () {
+            if (disposed) return
+            var snap = f.getSnapshot()
+            var val = snap && snap.status === 'ready' ? snap.value : undefined
+            if (val && val.autoPasteToDsh !== undefined) {
+              var v = unwrap(val.autoPasteToDsh)
+              if (typeof v === 'boolean') setEnabled(v)
+            }
+          }
+          offForm = f.subscribe(apply)
+          apply()
+        }
+        function bind() {
+          var forms = ctx.get && ctx.get('configForms')
+          if (!forms || typeof forms.whileServed !== 'function') return false
+          offBinding = forms.whileServed(NS_CANDIDATES, function (served) {
+            var ns = NS_CANDIDATES.find(function (c) { return served.has(c) }) ||
+              Array.from(served).find(function (c) { return /screenshot/i.test(c) })
+            if (ns === undefined) return undefined
+            var f = forms.get(ns)
+            setForm(f)
+            attach(f)
+            return function () { attach(null); if (!disposed) setForm(null) }
+          })
+          return true
+        }
+        var retries = 0, timer
+        if (!bind()) {
+          timer = setInterval(function () {
+            retries += 1
+            if (disposed || retries > 40) { clearInterval(timer); return }
+            if (bind()) clearInterval(timer)
+          }, 250)
+        }
+        return function () {
+          disposed = true
+          if (timer) clearInterval(timer)
+          if (offBinding) { try { offBinding() } catch (e) {} }
+          if (offForm) { try { offForm() } catch (e) {} }
+        }
+      }, [ctx])
+
+      // Fallback when configForms is unavailable: read the daemon's live status.
+      React.useEffect(function () {
+        var active = true
+        if (form) return function () { active = false }
+        function poll() {
+          api(fetch, STATUS_PATH, { method: 'GET' }).then(function (r) {
+            if (!active || !r.body || typeof r.body.autoPasteToDsh !== 'boolean') return
+            setEnabled(!!r.body.autoPasteToDsh)
+          }).catch(function () {})
+        }
+        poll()
+        var timer = setInterval(poll, 5000)
+        return function () { active = false; clearInterval(timer) }
+      }, [form])
+
+      React.useEffect(function () {
+        if (!menuOpen) return undefined
+        function onDocDown(e) {
+          if (caretRef.current && caretRef.current.contains(e.target)) return
+          if (e.target && e.target.closest && e.target.closest('.dshc-menu')) return
+          setMenuOpen(false)
+        }
+        function onKey(e) { if (e.key === 'Escape') setMenuOpen(false) }
+        document.addEventListener('mousedown', onDocDown, true)
+        document.addEventListener('keydown', onKey, true)
+        return function () {
+          document.removeEventListener('mousedown', onDocDown, true)
+          document.removeEventListener('keydown', onKey, true)
+        }
+      }, [menuOpen])
+
+      function onCapture() {
+        setMenuOpen(false)
+        if (busy) return
+        setBusy(true)
+        setNotice('')
+        api(fetch, CAPTURE_PATH, { method: 'POST' }).then(function (r) {
+          if (!mounted.current) return
+          setBusy(false)
+          if (!r.ok || (r.body && r.body.ok === false)) setNotice(t.composerFailed)
+          else setTimeout(function () { if (mounted.current) setNotice('') }, 2500)
+        }).catch(function () {
+          if (!mounted.current) return
+          setBusy(false)
+          setNotice(t.composerFailed)
+        })
+      }
+
+      function onToggle() {
+        var next = !enabled
+        setEnabled(next)
+        setNotice('')
+        if (!form) {
+          setEnabled(!next)
+          setNotice(t.composerSaveFailed)
+          return
+        }
+        Promise.resolve(form.set('autoPasteToDsh', next)).then(function (ok) {
+          if (!mounted.current) return
+          if (!ok) {
+            setEnabled(!next)
+            setNotice(t.composerSaveFailed)
+          }
+        }).catch(function () {
+          if (!mounted.current) return
+          setEnabled(!next)
+          setNotice(t.composerSaveFailed)
+        })
+      }
+
+      function onMenu() {
+        if (menuOpen) { setMenuOpen(false); return }
+        var rect = caretRef.current && caretRef.current.getBoundingClientRect()
+        if (rect) setMenuPos({ bottom: Math.max(8, window.innerHeight - rect.top + 6), right: Math.max(8, window.innerWidth - rect.right) })
+        else setMenuPos(null)
+        setMenuOpen(true)
+      }
+
+      var menu = menuOpen
+        ? h('div', {
+          className: 'dshc-menu', role: 'menu', 'aria-label': t.composerMenu,
+          style: menuPos ? { position: 'fixed', bottom: menuPos.bottom, right: menuPos.right } : undefined,
+        }, h('button', {
+          type: 'button', className: 'dshc-menuItem', role: 'menuitemcheckbox',
+          'aria-checked': enabled, onClick: onToggle,
+        },
+          h('span', { className: 'dshc-check' }, enabled ? '✓' : ''),
+          h('span', { className: 'dshc-menuText' },
+            h('span', { className: 'dshc-menuTitle' }, t.composerAutoPaste),
+            h('span', { className: 'dshc-menuHint' }, t.composerAutoPasteHint))))
+        : null
+      if (menu && createPortal && typeof document !== 'undefined') menu = createPortal(menu, document.body)
+
+      return h('span', { className: 'dshc-wrap' },
+        h('span', { className: 'dshc-split' },
+          h('button', {
+            type: 'button', className: 'dshc-main', title: t.composerTip,
+            'aria-label': t.composerLabel, disabled: busy, onClick: onCapture,
+          },
+            h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': 'true' },
+              h('path', {
+                d: 'M2 5.5 V3.5 A1 1 0 0 1 3 2.5 H5 M11 2.5 H13 A1 1 0 0 1 14 3.5 V5.5 M14 10.5 V12.5 A1 1 0 0 1 13 13.5 H11 M5 13.5 H3 A1 1 0 0 1 2 12.5 V10.5 M5.5 5.5 H10.5 V10.5 H5.5 Z',
+                fill: 'none', stroke: 'currentColor', 'stroke-width': 1.35,
+                'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+              })),
+            h('span', { className: 'dshc-label' }, busy ? t.composerBusy : t.composerLabel)),
+          h('button', {
+            ref: caretRef, type: 'button', className: 'dshc-caret', title: t.composerMenu,
+            'aria-label': t.composerMenu, 'aria-haspopup': 'menu',
+            'aria-expanded': menuOpen, onClick: onMenu,
+          }, h('svg', { viewBox: '0 0 12 12', width: 10, height: 10, 'aria-hidden': 'true' },
+            h('path', {
+              d: 'M2.5 4.5 L6 8 L9.5 4.5', fill: 'none', stroke: 'currentColor',
+              'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+            })))),
+        menu,
+        notice ? h('span', { className: 'dshc-notice', role: 'alert' }, notice) : null)
     }
 
     function registerSettings(ctx) {
@@ -587,12 +868,31 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function registerComposerButton(ctx) {
+      try {
+        return ctx.slots.inject(COMPOSER_SLOT, function () {
+          return ctx.slots.register({
+            name: COMPOSER_SLOT,
+            id: COMPOSER_ENTRY_ID,
+            order: COMPOSER_ORDER,
+            label: function () { return copyFor(ctx).composerLabel },
+          }, function ComposerSlot() {
+            return h(ComposerEntry, { __ctx: ctx })
+          })
+        })
+      } catch (error) {
+        try { console.error('[dsh-hotkey-screenshot] composer button registration failed:', error) } catch (e) {}
+        return undefined
+      }
+    }
+
     var inject = ['slots', 'locale']
 
     function apply(ctx) {
       installStyles()
       registerSettings(ctx)
       registerIcon(ctx)
+      registerComposerButton(ctx)
     }
 
     exports.apply = apply

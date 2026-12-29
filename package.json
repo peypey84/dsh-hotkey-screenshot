@@ -1,6 +1,6 @@
 {
   "name": "dsh-hotkey-screenshot",
-  "version": "1.4.6",
+  "version": "1.4.7",
   "description": "快捷键截图插件：全局快捷键或输入框工具栏按钮唤起、窗口或区域框选、标注、撤销/重做并保存 PNG，可录制新组合键并可选自动贴到 DSH 输入框。",
   "license": "MIT",
   "publishConfig": {
@@ -36,7 +36,7 @@
     "win32"
   ],
   "engines": {
-    "dsh": ">=0.3.0-rc.2 <0.5.0-0"
+    "dsh": ">=0.2.2-rc.2"
   },
   "exports": {
     ".": "./index.js",

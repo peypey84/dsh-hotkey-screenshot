@@ -39,16 +39,16 @@
 ### 环境要求
 
 - Windows 10 或 Windows 11；其他平台暂不支持。
-- DeepSeek Harness `>=0.3.0-rc.2 <0.5.0-0`（含 `0.4.0-rc.1`），并具备截图设置页使用的 `slots`、`configForms` 服务。
+- DeepSeek Harness `>=0.2.2-rc.2`（不设上限，避免 DSH 版本更新导致插件停用），并具备截图设置页使用的 `slots`、`configForms` 服务。
 - Python **3.10 或更新版本**，包含 Tk 和 Pillow。可从 [python.org](https://www.python.org/downloads/windows/) 安装推荐的 Windows 版本，然后执行 `python -m pip install pillow`。
 - 如果 `python` 不在 PATH 中，可以在插件配置里把 `pythonPath` 设置为解释器的完整路径；也可通过环境变量 `DSH_PYTHON` 指定。
 
 ### 安装步骤
 
-在 DSH 的插件管理器中安装 `dsh-hotkey-screenshot@1.4.6`，或在输入框工具栏点击「截图」直接唤起。也可以在已配置好 DSH 命令行环境的终端执行：
+在 DSH 的插件管理器中安装 `dsh-hotkey-screenshot@1.4.7`，或在输入框工具栏点击「截图」直接唤起。也可以在已配置好 DSH 命令行环境的终端执行：
 
 ```sh
-dsh plugin add dsh-hotkey-screenshot@1.4.6
+dsh plugin add dsh-hotkey-screenshot@1.4.7
 ```
 
 按 DSH 提示启用插件并刷新界面后，打开 **设置 → 截图** 应能看到运行状态。插件会随包提供 Python 截图后端，但不会替你安装 Python 或 Pillow。首次启动可能需要几秒；随后按 `Ctrl+Shift+S` 或你在设置里录制的新热键即可截图。
